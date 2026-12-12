@@ -5,6 +5,14 @@ on:
     # GitHub 的 cron 用 UTC，每 5 分钟跑一次（实际可能延迟 0-15 分钟）
     - cron: "*/5 * * * *"
   workflow_dispatch:   # 支持在网页上手动点一下立即检测
+    inputs:
+      mode:
+        description: "运行模式：check = 正常检测；test = 只发一条测试通知（验证邮箱/微信通道）"
+        type: choice
+        options:
+          - check
+          - test
+        default: check
 
 # 允许把 state.json 提交回仓库，用于记住"这场直播已经通知过了"
 permissions:
@@ -39,7 +47,13 @@ jobs:
           WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
           SERVERCHAN_KEY: ${{ secrets.SERVERCHAN_KEY }}
           PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
-        run: python speed_monitor.py --once
+        run: |
+          if [ "${{ inputs.mode }}" = "test" ]; then
+            echo "== 测试模式：只发通知，不检测直播 =="
+            python speed_monitor.py --test-notify
+          else
+            python speed_monitor.py --once
+          fi
 
       - name: 保存状态
         if: always()
