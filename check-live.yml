@@ -1,0 +1,55 @@
+name: Speed 开播监控
+
+on:
+  schedule:
+    # GitHub 的 cron 用 UTC，每 5 分钟跑一次（实际可能延迟 0-15 分钟）
+    - cron: "*/5 * * * *"
+  workflow_dispatch:   # 支持在网页上手动点一下立即检测
+
+# 允许把 state.json 提交回仓库，用于记住"这场直播已经通知过了"
+permissions:
+  contents: write
+
+# 同一时间只跑一个，避免两次运行互相覆盖状态
+concurrency:
+  group: speed-monitor
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 检测并推送
+        env:
+          CHANNEL_HANDLE: ${{ vars.CHANNEL_HANDLE || '@IShowSpeed' }}
+          # 邮箱
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+          # 微信（有哪个配哪个）
+          WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
+          SERVERCHAN_KEY: ${{ secrets.SERVERCHAN_KEY }}
+          PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
+        run: python speed_monitor.py --once
+
+      - name: 保存状态
+        if: always()
+        run: |
+          if [ -f state.json ]; then
+            git config user.name  "speed-monitor-bot"
+            git config user.email "speed-monitor-bot@users.noreply.github.com"
+            git add state.json
+            if ! git diff --staged --quiet; then
+              git commit -m "chore: 更新开播状态 $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+              git push || echo "state push 失败，忽略"
+            fi
+          fi
