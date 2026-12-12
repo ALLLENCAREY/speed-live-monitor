@@ -1,0 +1,16 @@
+services:
+  speed-monitor:
+    build: .
+    container_name: speed-monitor
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      POLL_INTERVAL: "90"
+      STATE_FILE: /data/state.json
+    volumes:
+      - ./data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"

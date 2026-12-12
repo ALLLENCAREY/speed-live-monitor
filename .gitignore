@@ -1,1 +1,10 @@
-# placeholder
+# 本地配置（含密码，绝不能提交）
+.env
+*.env.local
+
+# 本地运行产物
+data/
+__pycache__/
+*.log
+
+# 注意：state.json 不忽略！GitHub Actions 要把开播状态提交回仓库，用于避免重复推送。
