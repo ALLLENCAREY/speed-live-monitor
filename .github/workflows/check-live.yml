@@ -7,11 +7,12 @@ on:
   workflow_dispatch:   # 支持在网页上手动点一下立即检测
     inputs:
       mode:
-        description: "运行模式：check = 正常检测；test = 只发一条测试通知（验证邮箱/微信通道）"
+        description: "运行模式：check = 正常检测并推送；test = 只发一条测试通知；dry = 只检测不推送（看日志用）"
         type: choice
         options:
           - check
           - test
+          - dry
         default: check
 
 # 允许把 state.json 提交回仓库，用于记住"这场直播已经通知过了"
@@ -51,6 +52,9 @@ jobs:
           if [ "${{ inputs.mode }}" = "test" ]; then
             echo "== 测试模式：只发通知，不检测直播 =="
             python speed_monitor.py --test-notify
+          elif [ "${{ inputs.mode }}" = "dry" ]; then
+            echo "== dry 模式：只检测，不推送、不写状态 =="
+            python speed_monitor.py --once --dry-run
           else
             python speed_monitor.py --once
           fi
