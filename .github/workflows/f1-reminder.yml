@@ -1,0 +1,67 @@
+name: F1 开赛提醒
+
+on:
+  schedule:
+    # 每 15 分钟看一眼"离下一场还有多久"；真到窗口里会自己等到准点再发
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "check = 正常检查并提醒；test = 只发一封测试邮件；dry = 只检测不发"
+        type: choice
+        options:
+          - check
+          - test
+          - dry
+        default: check
+
+permissions:
+  contents: write
+
+concurrency:
+  group: f1-reminder
+  cancel-in-progress: false
+
+jobs:
+  remind:
+    runs-on: ubuntu-latest
+    # 会在窗口内 sleep 到准点（最多约 20 分钟），所以给足超时
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 检查赛程并提醒
+        env:
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+        run: |
+          if [ "${{ inputs.mode }}" = "test" ]; then
+            echo "== 测试模式：只发一封测试邮件 =="
+            python f1_reminder.py --test-notify
+          elif [ "${{ inputs.mode }}" = "dry" ]; then
+            echo "== dry 模式：只检测不发 =="
+            python f1_reminder.py --list
+            python f1_reminder.py --once --dry-run
+          else
+            python f1_reminder.py --once
+          fi
+
+      - name: 保存状态
+        if: always()
+        run: |
+          if [ -f f1_state.json ]; then
+            git config user.name  "speed-monitor-bot"
+            git config user.email "speed-monitor-bot@users.noreply.github.com"
+            git add f1_state.json
+            if ! git diff --staged --quiet; then
+              git commit -m "chore: 更新 F1 提醒状态 $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+              git push || echo "state push 失败，忽略"
+            fi
+          fi
