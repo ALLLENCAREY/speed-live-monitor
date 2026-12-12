@@ -218,6 +218,118 @@ def detect(handle):
 
 
 # --------------------------------------------------------------------------
+# 抖音：检测是否开播
+# --------------------------------------------------------------------------
+DY_PROFILE_API = "https://www.douyin.com/aweme/v1/web/user/profile/other/"
+
+_TTWID = None
+
+
+def _ttwid():
+    """拿一个匿名 ttwid cookie（抖音的普通访客标识，不需要登录）。"""
+    global _TTWID
+    if _TTWID:
+        return _TTWID
+    try:
+        payload = {
+            "region": "cn", "aid": 1768, "needFid": False, "service": "www.ixigua.com",
+            "migrate_info": {"ticket": "", "source": "node"},
+            "cbUrlProtocol": "https", "union": True,
+        }
+        req = urllib.request.Request(
+            "https://ttwid.bytedance.com/ttwid/union/register/",
+            data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json", "User-Agent": UA},
+        )
+        with _opener().open(req, timeout=15) as resp:
+            for c in (resp.headers.get_all("Set-Cookie") or []):
+                if c.startswith("ttwid="):
+                    _TTWID = c.split(";")[0]
+                    break
+    except Exception as e:  # noqa: BLE001
+        log(f"取 ttwid 失败（继续尝试不带 cookie）: {e}")
+    return _TTWID or ""
+
+
+def detect_douyin(sec_uid):
+    """通过用户资料接口判断是否在直播。
+
+    返回 {'live','video_id','title','url','name','thumb'}
+    live_status 为 0 表示未开播；开播时 room_id_str 是直播间号。
+    """
+    q = urllib.parse.urlencode({
+        "sec_user_id": sec_uid,
+        "publish_video_strategy_type": "2",
+        "device_platform": "webapp",
+        "aid": "6383",
+        "channel": "channel_pc_web",
+        "version_code": "190500",
+        "version_name": "19.5.0",
+        "cookie_enabled": "true",
+    })
+    req = urllib.request.Request(
+        DY_PROFILE_API + "?" + q,
+        headers={
+            "User-Agent": UA,
+            "Accept": "application/json, text/plain, */*",
+            "Accept-Language": "zh-CN,zh;q=0.9",
+            "Referer": "https://www.douyin.com/",
+            "Cookie": _ttwid(),
+        },
+    )
+    with _opener().open(req, timeout=25) as resp:
+        raw = resp.read()
+        if "gzip" in (resp.headers.get("Content-Encoding") or "").lower():
+            raw = gzip.decompress(raw)
+    data = json.loads(raw.decode("utf-8", "replace"))
+
+    user = data.get("user") or {}
+    if not user:
+        raise RuntimeError(f"抖音接口没返回 user（可能被风控）: {str(data)[:200]}")
+
+    nick = user.get("nickname") or sec_uid[:10]
+    room = str(user.get("room_id_str") or user.get("room_id") or "0")
+    live_status = str(user.get("live_status") or "0")
+
+    if live_status in ("0", "", "None") or room in ("0", "", "None"):
+        return {"live": False, "video_id": None, "title": "", "url": "", "name": nick, "thumb": ""}
+
+    return {
+        "live": True,
+        "video_id": room,
+        "title": f"{nick} 抖音直播",
+        "url": f"https://live.douyin.com/{room}",
+        "name": nick,
+        "thumb": "",
+    }
+
+
+def normalize_target(raw):
+    """把用户填的地址/账号统一成 (平台, 标识)。
+
+    支持：
+      @IShowSpeed
+      https://www.youtube.com/@IShowSpeed
+      https://www.douyin.com/user/MS4wLjABAAAA...
+      MS4wLjABAAAA...（sec_uid，自动当抖音处理）
+    """
+    t = (raw or "").strip().strip(",，")
+    m = re.search(r"douyin\.com/user/([\w\-.]+)", t)
+    if m:
+        return "douyin", m.group(1)
+    if t.lower().startswith("dy:"):
+        return "douyin", t[3:].strip()
+    if t.lower().startswith("yt:"):
+        return "youtube", t[3:].strip()
+    if t.startswith("MS4wLj"):
+        return "douyin", t
+    m = re.search(r"youtube\.com/(@[\w\-.]+)", t)
+    if m:
+        return "youtube", m.group(1)
+    return "youtube", t
+
+
+# --------------------------------------------------------------------------
 # 通知：邮箱
 # --------------------------------------------------------------------------
 def send_email(subject, html_body, text_body):
@@ -302,21 +414,27 @@ def send_pushplus(title, html):
 
 def notify_all(subject, info):
     """三通道广播，任一成功即算成功。返回明细列表。"""
-    thumb = f"https://i.ytimg.com/vi/{info['video_id']}/maxresdefault.jpg"
+    name = info.get("name") or "Speed"
+    thumb = info.get("thumb") or (
+        f"https://i.ytimg.com/vi/{info['video_id']}/maxresdefault.jpg" if info.get("video_id") else ""
+    )
+    now_s = datetime.now(TZ).strftime("%Y-%m-%d %H:%M:%S")
     text_body = (
-        f"Speed 开播了！\n\n"
+        f"{name} 开播了！\n\n"
         f"标题：{info['title']}\n"
-        f"时间：{datetime.now(TZ).strftime('%Y-%m-%d %H:%M:%S')} (北京时间)\n"
+        f"时间：{now_s} (北京时间)\n"
         f"链接：{info['url']}\n"
     )
+    img_html = (
+        f'  <a href="{info["url"]}" style="text-decoration:none">\n'
+        f'    <img src="{thumb}" style="width:100%;border-radius:10px;display:block" alt="live">\n'
+        f"  </a>\n"
+    ) if thumb else ""
     html_body = f"""\
 <div style="font-family:-apple-system,'PingFang SC',sans-serif;max-width:560px">
-  <h2 style="margin:0 0 8px">🔴 Speed 开播了</h2>
-  <p style="margin:0 0 12px;color:#666">{datetime.now(TZ).strftime('%Y-%m-%d %H:%M:%S')} 北京时间</p>
-  <a href="{info['url']}" style="text-decoration:none">
-    <img src="{thumb}" style="width:100%;border-radius:10px;display:block" alt="live">
-  </a>
-  <p style="font-size:17px;margin:14px 0 6px"><b>{info['title']}</b></p>
+  <h2 style="margin:0 0 8px">🔴 {name} 开播了</h2>
+  <p style="margin:0 0 12px;color:#666">{now_s} 北京时间</p>
+{img_html}  <p style="font-size:17px;margin:14px 0 6px"><b>{info['title']}</b></p>
   <p style="margin:0 0 14px">
     <a href="{info['url']}" style="background:#ff0033;color:#fff;padding:10px 20px;
        border-radius:6px;text-decoration:none;display:inline-block">进入直播间</a>
@@ -324,7 +442,7 @@ def notify_all(subject, info):
 </div>"""
 
     md = (
-        f"## 🔴 Speed 开播了\n"
+        f"## 🔴 {name} 开播了\n"
         f"> **{info['title']}**\n\n"
         f"时间：{datetime.now(TZ).strftime('%Y-%m-%d %H:%M')}\n\n"
         f"[点此进入直播间]({info['url']})"
@@ -359,18 +477,27 @@ def save_state(path, state):
 # --------------------------------------------------------------------------
 # 主流程
 # --------------------------------------------------------------------------
-def check_once(handle, state_path, dry_run=False):
-    """检查单个主播。状态按 handle 分开存，支持同时监控多个主播。"""
-    info = detect(handle)
+def check_once(target, state_path, dry_run=False):
+    """检查单个主播。支持 YouTube（@handle / 频道链接）和抖音（用户主页链接或 sec_uid）。"""
+    kind, ident = normalize_target(target)
+
+    if kind == "douyin":
+        info = detect_douyin(ident)
+        key = f"douyin:{ident}"
+        name = info.get("name") or "抖音主播"
+    else:
+        info = detect(ident)
+        key = ident
+        name = f"{ident}（YouTube）" if ident else "YouTube 主播"
+
     state = load_state(state_path)
-    prev = state.get(handle) or {}
+    prev = state.get(key) or {}
     prev_id = prev.get("video_id")
-    name = handle if handle.startswith("@") else handle
 
     if not info["live"]:
         if prev_id:
             log(f"{name} 已下播（上次直播 {prev_id}）")
-            state[handle] = {"live": False, "video_id": None}
+            state[key] = {"live": False, "video_id": None}
             save_state(state_path, state)
         else:
             log(f"{name} 未开播")
@@ -383,23 +510,24 @@ def check_once(handle, state_path, dry_run=False):
         return False
 
     if dry_run:
-        log("[dry-run] 跳过实际发送")
-    else:
-        results = notify_all(f"🔴 {name} 开播了！", info)
-        any_ok = False
-        for ch, ok, detail in results:
-            if ok:
-                any_ok = True
-                log(f"  ✓ {ch}: {detail}")
-            elif "未配置" in detail:
-                log(f"  - {ch}: 跳过（未配置）")
-            else:
-                log(f"  ✗ {ch}: {detail}")
-        if not any_ok:
-            log("所有通道均未发送成功，保留状态以便下次重试")
-            return False
+        log("[dry-run] 跳过实际发送，也不写状态")
+        return False
 
-    state[handle] = {
+    results = notify_all(f"🔴 {name} 开播了！", info)
+    any_ok = False
+    for ch, ok, detail in results:
+        if ok:
+            any_ok = True
+            log(f"  ✓ {ch}: {detail}")
+        elif "未配置" in detail:
+            log(f"  - {ch}: 跳过（未配置）")
+        else:
+            log(f"  ✗ {ch}: {detail}")
+    if not any_ok:
+        log("所有通道均未发送成功，保留状态以便下次重试")
+        return False
+
+    state[key] = {
         "live": True,
         "video_id": info["video_id"],
         "title": info["title"],
@@ -415,7 +543,7 @@ def main():
     ap.add_argument("--loop", action="store_true", help="常驻轮询")
     ap.add_argument("--interval", type=int, default=int(env("POLL_INTERVAL", "120")), help="轮询间隔秒")
     ap.add_argument("--handle", default=env("CHANNEL_HANDLE", DEFAULT_HANDLE),
-                    help="YouTube 频道 handle 或 channel id，多个用英文逗号分隔")
+                    help="要监控的主播，多个用英文逗号分隔；支持 @handle、youtube 链接、douyin.com/user/<sec_uid> 链接")
     ap.add_argument("--state", default=env("STATE_FILE", "state.json"), help="状态文件路径")
     ap.add_argument("--dry-run", action="store_true", help="只检测不发送")
     ap.add_argument("--test-notify", action="store_true", help="发送一条测试通知")
@@ -426,10 +554,11 @@ def main():
     if args.test_notify:
         fake = {
             "video_id": "xTBW50s9SxM",
-            "title": "这是一条测试通知（Speed 开播监控）",
+            "title": "这是一条测试通知（开播监控）",
             "url": "https://www.youtube.com/@IShowSpeed/live",
+            "name": "测试主播",
         }
-        for name, ok, detail in notify_all("【测试】Speed 开播监控", fake):
+        for name, ok, detail in notify_all("【测试】开播监控", fake):
             log(f"{'✓' if ok else ('-' if '未配置' in detail else '✗')} {name}: {detail}")
         return 0
 
