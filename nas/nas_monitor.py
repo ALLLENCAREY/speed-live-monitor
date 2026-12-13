@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""开播监控 -> 微信推送（跑在飞牛 NAS 上）
+
+检测 YouTube（走代理）和抖音（直连）是否开播，开播时通过微信 ClawBot 通道推送。
+状态存同目录 state.json，同一场直播只推一次。
+
+  python3 nas_monitor.py --once    # 检查一次（给 cron 用）
+  python3 nas_monitor.py --loop    # 常驻，每 INTERVAL 秒一轮
+  python3 nas_monitor.py --once --dry
+  python3 nas_monitor.py --test    # 发一条测试消息
+
+环境变量：
+  PROXY_URL   访问 YouTube 用的代理，例如 http://user:pass@192.168.0.2:7890
+  INTERVAL    常驻模式间隔秒数，默认 300
+  APP_DIR     微信凭证所在目录，默认 /vol1/@appdata/antigravity-cli
+"""
+
+import base64
+import gzip
+import json
+import os
+import random
+import re
+import ssl
+import sys
+import time
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta, timezone
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+STATE = os.path.join(HERE, "state.json")
+APP = os.getenv("APP_DIR", "/vol1/@appdata/antigravity-cli")
+PROXY = os.getenv("PROXY_URL", "")
+TZ = timezone(timedelta(hours=8))
+UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+INTERVAL = int(os.getenv("INTERVAL", "300"))
+
+# 监控对象：yt:<handle> / dy:<sec_uid>
+TARGETS = [
+    "yt:@IShowSpeed",
+    "dy:MS4wLjABAAAAkoOu5SKvN4ERbzoe_aK2HNdxD7vezPCP0QEn00VQOYc",
+]
+
+
+def log(msg):
+    print("[%s] %s" % (datetime.now(TZ).strftime("%Y-%m-%d %H:%M:%S"), msg), flush=True)
+
+
+_ops = {}
+
+
+def op(kind, insecure=False):
+    key = (kind, insecure)
+    if key not in _ops:
+        handlers = []
+        if kind == "yt" and PROXY:
+            handlers.append(urllib.request.ProxyHandler({"http": PROXY, "https": PROXY}))
+        else:
+            handlers.append(urllib.request.ProxyHandler({}))
+        ctx = ssl.create_default_context()
+        if insecure:
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+        handlers.append(urllib.request.HTTPSHandler(context=ctx))
+        _ops[key] = urllib.request.build_opener(*handlers)
+    return _ops[key]
+
+
+def fetch(url, kind, headers=None, timeout=25):
+    h = {"User-Agent": UA}
+    if headers:
+        h.update(headers)
+    for insecure in (False, True):
+        try:
+            req = urllib.request.Request(url, headers=h)
+            with op(kind, insecure).open(req, timeout=timeout) as r:
+                raw = r.read()
+                if "gzip" in (r.headers.get("Content-Encoding") or "").lower():
+                    raw = gzip.decompress(raw)
+                return raw.decode("utf-8", "replace")
+        except Exception as e:  # noqa: BLE001
+            if "CERTIFICATE_VERIFY" in str(e) and not insecure:
+                continue
+            raise
+    raise RuntimeError("fetch failed")
+
+
+def detect_yt(handle):
+    html = fetch("https://www.youtube.com/%s/live" % handle, "yt")
+    m = re.search(r'<link rel="canonical" href="([^"]+)"', html)
+    v = re.search(r"watch\?v=([\w-]{11})", m.group(1) if m else "")
+    if not v:
+        return {"live": False}
+    title = ""
+    tm = re.search(r'"videoDetails":\{.{0,6000}?"title":"((?:[^"\\]|\\.){0,300})"', html, re.S)
+    if tm:
+        try:
+            title = json.loads('"%s"' % tm.group(1))
+        except Exception:  # noqa: BLE001
+            title = tm.group(1)
+    return {"live": True, "video_id": v.group(1), "title": title or "(no title)",
+            "url": "https://www.youtube.com/watch?v=%s" % v.group(1)}
+
+
+_tw = [None]
+
+
+def ttwid():
+    if _tw[0]:
+        return _tw[0]
+    try:
+        p = {"region": "cn", "aid": 1768, "needFid": False, "service": "www.ixigua.com",
+             "migrate_info": {"ticket": "", "source": "node"},
+             "cbUrlProtocol": "https", "union": True}
+        req = urllib.request.Request(
+            "https://ttwid.bytedance.com/ttwid/union/register/",
+            data=json.dumps(p).encode(),
+            headers={"Content-Type": "application/json", "User-Agent": UA})
+        with op("dy").open(req, timeout=15) as r:
+            for c in (r.headers.get_all("Set-Cookie") or []):
+                if c.startswith("ttwid="):
+                    _tw[0] = c.split(";")[0]
+                    break
+    except Exception as e:  # noqa: BLE001
+        log("ttwid 失败: %s" % e)
+    return _tw[0] or ""
+
+
+def detect_dy(sec_uid):
+    q = urllib.parse.urlencode({
+        "sec_user_id": sec_uid, "publish_video_strategy_type": "2",
+        "device_platform": "webapp", "aid": "6383", "channel": "channel_pc_web",
+        "version_code": "190500", "version_name": "19.5.0", "cookie_enabled": "true"})
+    raw = fetch("https://www.douyin.com/aweme/v1/web/user/profile/other/?" + q, "dy",
+                {"Accept": "application/json", "Referer": "https://www.douyin.com/",
+                 "Cookie": ttwid()})
+    user = json.loads(raw).get("user") or {}
+    if not user:
+        raise RuntimeError("抖音没返回 user（可能被风控）")
+    nick = user.get("nickname") or sec_uid[:10]
+    room = str(user.get("room_id_str") or user.get("room_id") or "0")
+    if str(user.get("live_status") or "0") in ("0", "") or room in ("0", ""):
+        return {"live": False, "name": nick}
+    return {"live": True, "name": nick, "video_id": room,
+            "title": "%s 在抖音直播" % nick, "url": "https://live.douyin.com/%s" % room}
+
+
+def push(text):
+    """用 Antigravity 应用已登录的微信 ClawBot 凭证主动发一条消息。"""
+    with open(os.path.join(APP, "wechat.json"), encoding="utf-8") as f:
+        wx = json.load(f)
+    with open(os.path.join(APP, "wechat-state.json"), encoding="utf-8") as f:
+        st = json.load(f)
+    uid = st.get("last_user_id") or wx.get("owner_user_id")
+    ctx = (st.get("context_tokens") or {}).get(uid, "")
+    if not ctx:
+        return False, "没有 context_token（先在微信里给 bot 发条消息）"
+    body = json.dumps({"msg": {"to_user_id": uid, "context_token": ctx,
+                               "item_list": [{"type": 1, "text_item": {"text": text}}]},
+                       "base_info": {"channel_version": "1.0.0"}}, ensure_ascii=False).encode()
+    uin = base64.b64encode(str(random.randint(1, 4000000000)).encode()).decode()
+    req = urllib.request.Request(
+        wx.get("base_url", "https://ilinkai.weixin.qq.com/").rstrip("/") + "/ilink/bot/sendmessage",
+        data=body,
+        headers={"Content-Type": "application/json",
+                 "AuthorizationType": "ilink_bot_token",
+                 "Authorization": "Bearer " + wx["bot_token"],
+                 "X-WECHAT-UIN": uin})
+    try:
+        with op("dy").open(req, timeout=20) as r:
+            return True, r.read().decode("utf-8", "replace")
+    except Exception as e:  # noqa: BLE001
+        return False, str(e)
+
+
+def load_state():
+    try:
+        with open(STATE, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def save_state(s):
+    tmp = STATE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(s, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, STATE)
+
+
+def check(target, state, dry):
+    kind, ident = target.split(":", 1)
+    if kind == "dy":
+        info = detect_dy(ident)
+        key = "douyin:" + ident
+        name = info.get("name") or "抖音主播"
+    else:
+        info = detect_yt(ident)
+        key = ident
+        name = "%s (YouTube)" % ident
+
+    prev = (state.get(key) or {}).get("video_id")
+    if not info.get("live"):
+        if prev:
+            log("%s 已下播" % name)
+            state[key] = {"live": False, "video_id": None}
+            save_state(state)
+        else:
+            log("%s 未开播" % name)
+        return
+
+    log("%s 正在直播: %s | %s" % (name, info.get("video_id"), info.get("title", "")))
+    if info["video_id"] == prev:
+        log("  这场已推送过，跳过")
+        return
+    if dry:
+        log("  [dry] 不推送")
+        return
+
+    ok, detail = push("🔴 %s 开播了\n\n%s\n%s" % (name, info.get("title", ""), info.get("url", "")))
+    if ok:
+        log("  ✓ 微信已推送")
+        state[key] = {"live": True, "video_id": info["video_id"],
+                      "notified_at": datetime.now(TZ).isoformat(timespec="seconds")}
+        save_state(state)
+    else:
+        log("  ✗ 推送失败: %s" % detail)
+
+
+def main():
+    args = sys.argv[1:]
+    if "--test" in args:
+        log(str(push("测试：飞牛 NAS 开播监控已就绪 ✅")))
+        return 0
+    while True:
+        state = load_state()
+        for t in TARGETS:
+            try:
+                check(t, state, "--dry" in args)
+            except Exception as e:  # noqa: BLE001
+                log("%s 出错: %s" % (t, e))
+        if "--loop" not in args:
+            return 0
+        time.sleep(INTERVAL)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
