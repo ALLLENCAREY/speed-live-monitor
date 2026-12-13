@@ -132,16 +132,34 @@ def describe(it):
 def build_text(it, minutes):
     bj = it["start"].astimezone(TZ)
     label = it.get("label") or "正赛"
-    icon = it.get("icon") or "🏁"
-    link = "https://www.formula1.com/en/racing/%d" % bj.year
+    circuit = it.get("country") or it.get("location") or ""
     if minutes > 5:
-        head = "%s %d 分钟后开始 · %s" % (icon, minutes, label)
-        tip = "差不多该找地方坐下了，把直播源打开等着吧。"
+        countdown = "%d 分钟后开赛" % minutes
+        snack = "🍿 建议带上：零食 🥤 饮料 😎 好心情"
+        gear = "🚦 一起等五盏红灯熄灭，听引擎轰鸣！🏎️💨🔥"
     else:
-        head = "%s 5 分钟后开始！· %s" % (icon, label)
-        tip = "马上开始了，别走开。"
-    return "%s\n\n%s · %s\n开始时间（北京时间）：%s\n\n%s\n%s" % (
-        head, it["name"], label, bj.strftime("%Y-%m-%d %H:%M"), tip, link)
+        countdown = "仅剩 %d 分钟，随时开赛！" % minutes
+        snack = "🍿 零食饮料就位，手机别放远 🙌"
+        gear = "🚦 五盏红灯就快熄了，屏住呼吸！🏎️💨🔥"
+    lines = [
+        "┏━━━━━━━━━━━━━┓",
+        "      🏁 F1 观赛邀请函 🏎️",
+        "┗━━━━━━━━━━━━━┛",
+        "",
+        "🎫 赛事：%s · %s" % (it["name"], label),
+        "⏰ 时间：%s（北京时间）" % bj.strftime("%Y-%m-%d %H:%M"),
+        "⏳ 倒计时：%s" % countdown,
+    ]
+    if circuit:
+        lines.append("🏟 赛道：%s" % circuit)
+    lines += [
+        "📍 地点：你的舒适观赛位 🪑",
+        "📺 方式：打开直播源，准备就位 👀",
+        "",
+        snack,
+        gear,
+    ]
+    return "\n".join(lines)
 
 
 def load_state():
