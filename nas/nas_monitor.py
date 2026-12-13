@@ -32,7 +32,18 @@ from datetime import datetime, timedelta, timezone
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE = os.path.join(HERE, "state.json")
 APP = os.getenv("APP_DIR", "/vol1/@appdata/antigravity-cli")
-PROXY = os.getenv("PROXY_URL", "")
+def _proxy():
+    v = os.getenv("PROXY_URL", "").strip()
+    if v:
+        return v
+    p = os.path.join(HERE, "proxy.txt")
+    if os.path.exists(p):
+        with open(p, encoding="utf-8") as f:
+            return f.read().strip()
+    return ""
+
+
+PROXY = _proxy()
 TZ = timezone(timedelta(hours=8))
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
