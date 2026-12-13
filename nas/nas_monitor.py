@@ -53,6 +53,8 @@ INTERVAL = int(os.getenv("INTERVAL", "300"))
 TARGETS = [
     "yt:@IShowSpeed",
     "dy:MS4wLjABAAAAkoOu5SKvN4ERbzoe_aK2HNdxD7vezPCP0QEn00VQOYc",
+    # 抖音号 aKiha_KY（昵称 えええ）
+    "dy:MS4wLjABAAAASB_1fq5_hzlCPzBpvDGhR4DiBxx6ZJq6wnj6cDmX8VhjEICX-DUiXO3YvOkseb4d",
 ]
 
 
@@ -104,6 +106,9 @@ def detect_yt(handle):
     m = re.search(r'<link rel="canonical" href="([^"]+)"', html)
     v = re.search(r"watch\?v=([\w-]{11})", m.group(1) if m else "")
     if not v:
+        return {"live": False}
+    # /live 会把「待播的预约直播」也返回出来，且页面里 isLive:true，必须用 isLiveNow 判定真正开播
+    if '"isLiveNow":true' not in html:
         return {"live": False}
     title = ""
     tm = re.search(r'"videoDetails":\{.{0,6000}?"title":"((?:[^"\\]|\\.){0,300})"', html, re.S)
@@ -187,7 +192,9 @@ def push(text):
     ctx = (st.get("context_tokens") or {}).get(uid, "")
     if not ctx:
         return False, "没有 context_token（先在微信里给 bot 发条消息）"
-    body = json.dumps({"msg": {"to_user_id": uid, "context_token": ctx,
+    cid = "live_" + base64.b16encode(os.urandom(8)).decode().lower()
+    body = json.dumps({"msg": {"from_user_id": "", "to_user_id": uid, "client_id": cid,
+                               "message_type": 2, "message_state": 2, "context_token": ctx,
                                "item_list": [{"type": 1, "text_item": {"text": text}}]},
                        "base_info": {"channel_version": "1.0.0"}}, ensure_ascii=False).encode()
     uin = base64.b64encode(str(random.randint(1, 4000000000)).encode()).decode()

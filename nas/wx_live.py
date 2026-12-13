@@ -99,7 +99,9 @@ def push(text):
     ctx = (st.get("context_tokens") or {}).get(owner, "")
     if not ctx:
         return {"ok": False, "error": "还没有 context_token：请在微信里给这个机器人发一句话"}
-    body = {"msg": {"to_user_id": owner, "context_token": ctx,
+    cid = "wx_live_" + base64.b16encode(os.urandom(8)).decode().lower()
+    body = {"msg": {"from_user_id": "", "to_user_id": owner, "client_id": cid,
+                    "message_type": 2, "message_state": 2, "context_token": ctx,
                     "item_list": [{"type": 1, "text_item": {"text": text}}]},
             "base_info": {"channel_version": "1.0.0"}}
     try:
