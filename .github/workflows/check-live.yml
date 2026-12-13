@@ -1,9 +1,8 @@
 name: Speed 开播监控
 
 on:
-  schedule:
-    # GitHub 的 cron 用 UTC，每 5 分钟跑一次（实际可能延迟 0-15 分钟）
-    - cron: "*/5 * * * *"
+  # 2026-12-13 起停用定时任务：开播监控已迁到飞牛 NAS（微信推送），
+  # 仅保留手动触发，便于临时排查。日常不会再自动跑、也不会再发邮件。
   workflow_dispatch:   # 支持在网页上手动点一下立即检测
     inputs:
       mode:
