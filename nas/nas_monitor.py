@@ -181,7 +181,27 @@ def _channel():
 
 
 def push(text):
-    """发一条微信消息。"""
+    """发一条微信消息。优先走本机 8896 通道服务（自带会话续命和重试）。"""
+    if os.path.exists(os.path.join(HERE, "wechat_live.json")):
+        tok = ""
+        try:
+            with open(os.path.join(HERE, "gw_token.txt"), encoding="utf-8") as f:
+                tok = f.read().strip()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            req = urllib.request.Request(
+                "http://127.0.0.1:8896/push",
+                data=json.dumps({"text": text}, ensure_ascii=False).encode(),
+                headers={"Content-Type": "application/json; charset=utf-8",
+                         "X-Push-Token": tok})
+            with urllib.request.urlopen(req, timeout=40) as r:
+                j = json.loads(r.read().decode("utf-8", "replace"))
+            if j.get("ok"):
+                return True, j.get("raw", "")
+            log("8896 通道返回失败，改走直连：%s" % j)
+        except Exception as e:  # noqa: BLE001
+            log("8896 通道异常，改走直连：%s" % e)
     wx, state_path = _channel()
     try:
         with open(state_path, encoding="utf-8") as f:

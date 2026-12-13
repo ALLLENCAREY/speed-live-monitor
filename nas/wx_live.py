@@ -46,6 +46,7 @@ OP = urllib.request.build_opener(urllib.request.ProxyHandler({}),
                                  urllib.request.HTTPSHandler(context=CTX))
 LOCK = threading.Lock()
 LISTENER_STARTED = [False]
+KEEPALIVE = [0]
 
 
 def uin():
@@ -90,6 +91,23 @@ def bound():
     return c if c.get("bot_token") else None
 
 
+def getconfig(c=None):
+    """用当前会话调一次 getconfig，相当于给会话续命。"""
+    c = c or bound()
+    if not c:
+        return {}
+    st = load(STATE)
+    owner = c.get("owner_user_id") or st.get("last_user_id")
+    ctx = (st.get("context_tokens") or {}).get(owner, "")
+    if not owner:
+        return {}
+    raw = api("ilink/bot/getconfig",
+              {"ilink_user_id": owner, "context_token": ctx,
+               "base_info": {"channel_version": "1.0.0"}},
+              token=c["bot_token"], timeout=15)
+    return json.loads(raw)
+
+
 def push(text):
     c = bound()
     if not c:
@@ -99,14 +117,32 @@ def push(text):
     ctx = (st.get("context_tokens") or {}).get(owner, "")
     if not ctx:
         return {"ok": False, "error": "还没有 context_token：请在微信里给这个机器人发一句话"}
-    cid = "wx_live_" + base64.b16encode(os.urandom(8)).decode().lower()
-    body = {"msg": {"from_user_id": "", "to_user_id": owner, "client_id": cid,
-                    "message_type": 2, "message_state": 2, "context_token": ctx,
-                    "item_list": [{"type": 1, "text_item": {"text": text}}]},
-            "base_info": {"channel_version": "1.0.0"}}
-    try:
+
+    def _send():
+        cid = "wx_live_" + base64.b16encode(os.urandom(8)).decode().lower()
+        body = {"msg": {"from_user_id": "", "to_user_id": owner, "client_id": cid,
+                        "message_type": 2, "message_state": 2, "context_token": ctx,
+                        "item_list": [{"type": 1, "text_item": {"text": text}}]},
+                "base_info": {"channel_version": "1.0.0"}}
         raw = api("ilink/bot/sendmessage", body, token=c["bot_token"], timeout=25)
-        return {"ok": True, "to": owner, "raw": raw}
+        try:
+            r = json.loads(raw)
+        except Exception:  # noqa: BLE001
+            r = {}
+        ok = ("message_id" in r) and not r.get("ret")
+        return ok, raw, r
+
+    try:
+        ok, raw, r = _send()
+        if not ok:
+            # 会话过期（ret=-2 prepare failed）就先续命再重试一次
+            try:
+                getconfig(c)
+                time.sleep(1)
+            except Exception:  # noqa: BLE001
+                pass
+            ok, raw, r = _send()
+        return {"ok": ok, "to": owner, "raw": raw}
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": str(e)}
 
@@ -150,6 +186,14 @@ def listener():
             st["get_updates_buf"] = ""
             save(STATE, st)
             time.sleep(2)
+        # 每条 getupdates 回来都算一次心跳；再定期 getconfig 给会话续命，
+        # 否则长时间没人给 bot 发消息，context_token 会过期，推送返回 prepare failed
+        KEEPALIVE[0] += 1
+        if KEEPALIVE[0] % 6 == 0:
+            try:
+                getconfig(c)
+            except Exception:  # noqa: BLE001
+                pass
         time.sleep(0.5)
 
 
