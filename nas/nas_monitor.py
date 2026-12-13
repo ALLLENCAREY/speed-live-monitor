@@ -159,12 +159,30 @@ def detect_dy(sec_uid):
             "title": "%s 在抖音直播" % nick, "url": "https://live.douyin.com/%s" % room}
 
 
-def push(text):
-    """用 Antigravity 应用已登录的微信 ClawBot 凭证主动发一条消息。"""
+def _channel():
+    """优先用「开播微信通道」这个独立绑定；没有就退回 Antigravity 的绑定。"""
+    live_c = os.path.join(HERE, "wechat_live.json")
+    live_s = os.path.join(HERE, "wechat_live_state.json")
+    try:
+        with open(live_c, encoding="utf-8") as f:
+            c = json.load(f)
+        if c.get("bot_token"):
+            return c, live_s
+    except Exception:  # noqa: BLE001
+        pass
     with open(os.path.join(APP, "wechat.json"), encoding="utf-8") as f:
         wx = json.load(f)
-    with open(os.path.join(APP, "wechat-state.json"), encoding="utf-8") as f:
-        st = json.load(f)
+    return wx, os.path.join(APP, "wechat-state.json")
+
+
+def push(text):
+    """发一条微信消息。"""
+    wx, state_path = _channel()
+    try:
+        with open(state_path, encoding="utf-8") as f:
+            st = json.load(f)
+    except Exception:  # noqa: BLE001
+        st = {}
     uid = st.get("last_user_id") or wx.get("owner_user_id")
     ctx = (st.get("context_tokens") or {}).get(uid, "")
     if not ctx:
