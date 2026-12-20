@@ -56,12 +56,8 @@ REMINDERS = ((30, 6.0), (5, 6.0))
 
 def log(msg):
     line = datetime.now(TZ).strftime("%m-%d %H:%M:%S") + " " + str(msg)
+    # cron 已把 stdout 追加到 f1.log，这里不再自己写文件，否则每行会记两遍
     print(line, flush=True)
-    try:
-        with open(os.path.join(HERE, "f1.log"), "a", encoding="utf-8") as f:
-            f.write(line + "\n")
-    except Exception:  # noqa: BLE001
-        pass
 
 
 def push(text):
@@ -70,8 +66,16 @@ def push(text):
         PUSH_URL, data=body,
         headers={"Content-Type": "application/json; charset=utf-8",
                  "X-Push-Token": TOKEN})
-    with urllib.request.urlopen(req, timeout=25) as r:
-        return r.read().decode("utf-8", "replace")
+    with urllib.request.urlopen(req, timeout=90) as r:
+        raw = r.read().decode("utf-8", "replace")
+    # 8896 通道推送失败时也是 HTTP 200，只有 ok 字段能说明是否真的发出去
+    try:
+        ok = json.loads(raw).get("ok")
+    except Exception:  # noqa: BLE001
+        ok = None
+    if ok is not True:
+        raise RuntimeError("通道未送达: %s" % raw[:200])
+    return raw
 
 
 def api_get(path, retries=3):

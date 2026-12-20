@@ -26,6 +26,7 @@ import ssl
 import sys
 import time
 import urllib.parse
+import socket
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
@@ -55,6 +56,8 @@ TARGETS = [
     "dy:MS4wLjABAAAAkoOu5SKvN4ERbzoe_aK2HNdxD7vezPCP0QEn00VQOYc",
     # 抖音号 aKiha_KY（昵称 えええ）
     "dy:MS4wLjABAAAASB_1fq5_hzlCPzBpvDGhR4DiBxx6ZJq6wnj6cDmX8VhjEICX-DUiXO3YvOkseb4d",
+    # 抖音号 1337986398（昵称 杰克 mc烂活王）
+    # 抖音号 80731676094（昵称 妞妞）
 ]
 
 
@@ -103,22 +106,45 @@ def fetch(url, kind, headers=None, timeout=25):
 
 def detect_yt(handle):
     html = fetch("https://www.youtube.com/%s/live" % handle, "yt")
+
+    def _title():
+        # 拦截页上 videoDetails 里的 title 可能是观看人数（如 "5.4万"），覆盖层 simpleText 才是真实标题
+        t = ""
+        om = re.search(r'"playerOverlayVideoDetailsRenderer":\{"title":\{"simpleText":"((?:[^"\\]|\\.){0,300})"', html)
+        if om:
+            try:
+                t = json.loads('"%s"' % om.group(1))
+            except Exception:  # noqa: BLE001
+                t = om.group(1)
+        if not t:
+            tm = re.search(r'"videoDetails":\{.{0,6000}?"title":"((?:[^"\\]|\\.){0,300})"', html, re.S)
+            if tm:
+                try:
+                    t = json.loads('"%s"' % tm.group(1))
+                except Exception:  # noqa: BLE001
+                    t = tm.group(1)
+        return t or "(no title)"
+
     m = re.search(r'<link rel="canonical" href="([^"]+)"', html)
     v = re.search(r"watch\?v=([\w-]{11})", m.group(1) if m else "")
-    if not v:
-        return {"live": False}
-    # /live 会把「待播的预约直播」也返回出来，且页面里 isLive:true，必须用 isLiveNow 判定真正开播
-    if '"isLiveNow":true' not in html:
-        return {"live": False}
-    title = ""
-    tm = re.search(r'"videoDetails":\{.{0,6000}?"title":"((?:[^"\\]|\\.){0,300})"', html, re.S)
-    if tm:
-        try:
-            title = json.loads('"%s"' % tm.group(1))
-        except Exception:  # noqa: BLE001
-            title = tm.group(1)
-    return {"live": True, "video_id": v.group(1), "title": title or "(no title)",
-            "url": "https://www.youtube.com/watch?v=%s" % v.group(1)}
+    if v:
+        # /live 会把「待播的预约直播」也返回出来，且页面里 isLive:true，必须用 isLiveNow 判定真正开播
+        if '"isLiveNow":true' not in html:
+            return {"live": False}
+        return {"live": True, "video_id": v.group(1), "title": _title(),
+                "url": "https://www.youtube.com/watch?v=%s" % v.group(1)}
+
+    # canonical 缺失：YouTube 反爬拦截页（LOGIN_REQUIRED）。
+    # 实测拦截页上开播时存在 liveIndicatorText + 覆盖层视频信息；未开播则两者皆无。
+    upcoming = ('"upcomingEventData"' in html or '"scheduledStartTime"' in html
+                or '"startTimestamp"' in html)
+    if ('"liveIndicatorText"' in html and '"playerOverlayVideoDetailsRenderer"' in html
+            and not upcoming):
+        vid = re.search(r'"videoId":"([\w-]{11})"', html)
+        if vid:
+            return {"live": True, "video_id": vid.group(1), "title": _title(),
+                    "url": "https://www.youtube.com/watch?v=%s" % vid.group(1)}
+    return {"live": False}
 
 
 _tw = [None]
@@ -195,11 +221,14 @@ def push(text):
                 data=json.dumps({"text": text}, ensure_ascii=False).encode(),
                 headers={"Content-Type": "application/json; charset=utf-8",
                          "X-Push-Token": tok})
-            with urllib.request.urlopen(req, timeout=40) as r:
+            with urllib.request.urlopen(req, timeout=90) as r:
                 j = json.loads(r.read().decode("utf-8", "replace"))
             if j.get("ok"):
                 return True, j.get("raw", "")
             log("8896 通道返回失败，改走直连：%s" % j)
+        except (TimeoutError, socket.timeout) as e:
+            log("8896 超时（请求可能已送达），不再直连重发：%s" % e)
+            return True, "timeout-assumed-sent"
         except Exception as e:  # noqa: BLE001
             log("8896 通道异常，改走直连：%s" % e)
     wx, state_path = _channel()
@@ -217,6 +246,32 @@ def push(text):
                                "message_type": 2, "message_state": 2, "context_token": ctx,
                                "item_list": [{"type": 1, "text_item": {"text": text}}]},
                        "base_info": {"channel_version": "1.0.0"}}, ensure_ascii=False).encode()
+    # 会话握手：长时间无互动后 context 会失效（ret -2 prepare failed），
+    # 先用 typing_ticket 发一次 typing 刷新会话再发送。
+    try:
+        _bh = {"ilink_user_id": uid, "context_token": ctx,
+               "base_info": {"channel_version": "1.0.0"}}
+        _uh = {"Content-Type": "application/json",
+               "AuthorizationType": "ilink_bot_token",
+               "Authorization": "Bearer " + wx["bot_token"],
+               "X-WECHAT-UIN": base64.b64encode(str(random.randint(1, 4000000000)).encode()).decode()}
+        _base = wx.get("base_url", "https://ilinkai.weixin.qq.com/").rstrip("/")
+        _req = urllib.request.Request(_base + "/ilink/bot/getconfig",
+                                      data=json.dumps(_bh, ensure_ascii=False).encode(), headers=_uh)
+        with op("dy").open(_req, timeout=15) as _r:
+            _cfg = json.loads(_r.read().decode("utf-8", "replace"))
+        _tk = (_cfg or {}).get("typing_ticket") or ""
+        if _tk:
+            _th = dict(_bh)
+            _th["typing_ticket"] = _tk
+            _th["is_typing"] = 1
+            _req2 = urllib.request.Request(_base + "/ilink/bot/sendtyping",
+                                           data=json.dumps(_th, ensure_ascii=False).encode(), headers=_uh)
+            with op("dy").open(_req2, timeout=15) as _r2:
+                _r2.read()
+    except Exception as e:  # noqa: BLE001
+        log("typing 握手失败（仍尝试发送）: %s" % e)
+
     uin = base64.b64encode(str(random.randint(1, 4000000000)).encode()).decode()
     req = urllib.request.Request(
         wx.get("base_url", "https://ilinkai.weixin.qq.com/").rstrip("/") + "/ilink/bot/sendmessage",
@@ -227,7 +282,7 @@ def push(text):
                  "X-WECHAT-UIN": uin})
     try:
         with op("dy").open(req, timeout=20) as r:
-            return True, r.read().decode("utf-8", "replace")
+            B=r.read().decode("utf-8","replace");return (str((__import__("json").loads(B) or {}).get("ret",0)) in ("0","None","")),B
     except Exception as e:  # noqa: BLE001
         return False, str(e)
 

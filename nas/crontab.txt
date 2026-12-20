@@ -1,0 +1,6 @@
+@reboot cd /vol1/@appdata/antigravity-cli/livemon && nohup /usr/bin/python3 wx_notify.py >> notify.out 2>&1 &
+*/5 * * * * pgrep -f "[w]x_notify\.py" > /dev/null || (cd /vol1/@appdata/antigravity-cli/livemon && nohup /usr/bin/python3 wx_notify.py >> notify.out 2>&1 &)
+*/5 * * * * cd /vol1/@appdata/antigravity-cli/livemon && /usr/bin/python3 nas_monitor.py --once >> run.log 2>&1
+*/5 * * * * cd /vol1/@appdata/antigravity-cli/livemon && /usr/bin/python3 f1_nas.py --once >> f1.log 2>&1
+@reboot cd /vol1/@appdata/antigravity-cli/livemon && nohup /usr/bin/python3 wx_live.py >> live.log 2>&1 &
+*/5 * * * * pgrep -f "[w]x_live\.py" > /dev/null || (cd /vol1/@appdata/antigravity-cli/livemon && nohup /usr/bin/python3 wx_live.py >> live.log 2>&1 &)

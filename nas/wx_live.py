@@ -108,6 +108,32 @@ def getconfig(c=None):
     return json.loads(raw)
 
 
+def handshake(c=None):
+    """先用 typing_ticket 发一次「正在输入」，强制刷新与用户的会话上下文。
+
+    实测：长时间无互动后直接 sendmessage 会返回 ret -2 prepare failed，
+    而 getconfig 拿到新的 typing_ticket 并发一次 sendtyping 后，
+    同一个 context_token 立刻就能正常发送。
+    """
+    c = c or bound()
+    if not c:
+        return False
+    st = load(STATE)
+    owner = c.get("owner_user_id") or st.get("last_user_id")
+    ctx = (st.get("context_tokens") or {}).get(owner, "")
+    if not owner or not ctx:
+        return False
+    _cfg = getconfig(c)
+    ticket = (_cfg or {}).get("typing_ticket") or ""
+    if not ticket:
+        return False
+    api("ilink/bot/sendtyping",
+        {"ilink_user_id": owner, "context_token": ctx, "typing_ticket": ticket,
+         "is_typing": 1, "base_info": {"channel_version": "1.0.0"}},
+        token=c["bot_token"], timeout=15)
+    return True
+
+
 def push(text):
     c = bound()
     if not c:
@@ -133,15 +159,15 @@ def push(text):
         return ok, raw, r
 
     try:
-        ok, raw, r = _send()
-        if not ok:
-            # 会话过期（ret=-2 prepare failed）就先续命再重试一次
+        for _attempt in range(3):
             try:
-                getconfig(c)
-                time.sleep(1)
+                handshake(c)
             except Exception:  # noqa: BLE001
                 pass
             ok, raw, r = _send()
+            if ok:
+                break
+            time.sleep(1)
         return {"ok": ok, "to": owner, "raw": raw}
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": str(e)}
