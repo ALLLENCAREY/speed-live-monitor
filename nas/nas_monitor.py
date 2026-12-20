@@ -140,10 +140,16 @@ def detect_yt(handle):
                 or '"startTimestamp"' in html)
     if ('"liveIndicatorText"' in html and '"playerOverlayVideoDetailsRenderer"' in html
             and not upcoming):
-        vid = re.search(r'"videoId":"([\w-]{11})"', html)
+        # 真实直播 id 在 currentVideoEndpoint 里；页面首个 videoId 是推荐位会轮换，
+        # 直接取会把同一场直播当成新直播重复推送（12-20 Speed 三连推就是这个原因）。
+        vid = re.search(r'"currentVideoEndpoint":.{0,600}?"videoId":"([\w-]{11})"', html, re.S)
         if vid:
             return {"live": True, "video_id": vid.group(1), "title": _title(),
                     "url": "https://www.youtube.com/watch?v=%s" % vid.group(1)}
+        # 拿不到真实 id 时按标题合成稳定 id 去重，链接回退到频道 /live 页
+        t2 = _title()
+        return {"live": True, "video_id": "blocked:" + t2, "title": t2,
+                "url": "https://www.youtube.com/%s/live" % handle}
     return {"live": False}
 
 
